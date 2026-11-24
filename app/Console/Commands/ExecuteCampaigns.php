@@ -21,8 +21,6 @@ class ExecuteCampaigns extends Command
     protected $signature = 'campaigns:execute {--force : Skip duration checks and advance immediately} {--device= : Only advance assignments for this fleet device ID}';
     protected $description = 'Advance due campaign tracks on devices. Safe to run from the scheduler, the admin page, or a phone heartbeat.';
 
-    private int $maxRuntime = 55;
-
     public function handle(): int
     {
         $force     = $this->option('force');
@@ -31,16 +29,6 @@ class ExecuteCampaigns extends Command
         // The admin page and the vendor heartbeat use this as a live health
         // signal so a stopped scheduler is visible in the command center.
         Cache::put('campaigns:last-worker-run', now()->timestamp, now()->addHours(2));
-
-        $messaging = $this->getMessaging();
-
-        if (!$messaging) {
-            $this->error("CRITICAL: Firebase Messaging not initialized. Check credentials.");
-            return 1;
-        }
-
-        Log::info("ExecuteCampaigns: Worker started.");
-        $this->info("[" . now()->toDateTimeString() . "] Worker started.");
 
         $activeAssignments = DeviceAssignment::with(['device', 'campaign.tracks', 'campaignTrack'])
             ->whereNotNull('campaign_id')
@@ -65,6 +53,23 @@ class ExecuteCampaigns extends Command
             })
             ->filter()
             ->values();
+
+        // This command can be triggered by every phone heartbeat and page
+        // request. Avoid initialising Firebase (and writing the usual log
+        // lines) while no campaign is actually streaming.
+        if ($activeAssignments->isEmpty()) {
+            return 0;
+        }
+
+        $messaging = $this->getMessaging();
+
+        if (!$messaging) {
+            $this->error("CRITICAL: Firebase Messaging not initialized. Check credentials.");
+            return 1;
+        }
+
+        Log::info("ExecuteCampaigns: Worker started.");
+        $this->info("[" . now()->toDateTimeString() . "] Worker started.");
 
         $count = $activeAssignments->count();
         $countMsg = "Found {$count} active playing assignment(s).";

@@ -174,17 +174,19 @@ class DeviceController extends Controller
             }
         }
 
-        // Vendor phones heartbeat every minute. Advancing due tracks here
-        // keeps campaigns running even when the admin page is closed or the
-        // server scheduler is not configured. The command's per-assignment
-        // lock prevents a duplicate advance if the scheduler also runs.
-        if ($user->isVendor() && $fleetDevice) {
+        // A heartbeat is also a scheduler tick. If this phone is streaming,
+        // force one run so its end-of-track check (and every other due
+        // track) is handled immediately; otherwise keep the normal throttled
+        // tick that lets any fleet traffic drive the worker.
+        if ($fleetDevice) {
             try {
-                if ($fleetDevice->assignments()->where('status', 'playing')->exists()) {
-                    \Illuminate\Support\Facades\Artisan::call('campaigns:execute', [
-                        '--device' => $fleetDevice->id,
-                    ]);
-                }
+                $isStreaming = $fleetDevice->assignments()
+                    ->where('status', 'playing')
+                    ->exists();
+
+                \App\Services\CampaignWorker::dispatchDueTracks(
+                    force: $isStreaming,
+                );
             } catch (\Throwable $e) {
                 report($e);
             }

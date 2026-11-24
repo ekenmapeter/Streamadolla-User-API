@@ -73,6 +73,15 @@ class DeviceController extends Controller
             'status' => 'online'
         ]);
 
+        // Fleet phones are a reliable source of traffic while campaigns run.
+        // Ticking here means their due tracks keep advancing even when no
+        // admin page is open and no server cron is configured.
+        try {
+            \App\Services\CampaignWorker::dispatchDueTracks();
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Heartbeat received'
