@@ -19,12 +19,18 @@ class Device extends Model
         'total_streams',
         'total_earned',
         'last_seen',
-        'metadata'
+        'metadata',
+        'playback_status',
+        'account_hint',
+        'now_playing_title',
+        'now_playing_artist',
+        'playback_checked_at',
     ];
 
     protected $casts = [
         'metadata' => 'array',
         'last_seen' => 'datetime',
+        'playback_checked_at' => 'datetime',
         'total_streams' => 'integer',
         'total_earned' => 'float',
     ];

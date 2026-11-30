@@ -140,6 +140,7 @@ class DeviceAssignmentController extends Controller
                 'youtube_url' => (string) $mediaUrl,
                 'apple_music_url' => (string) $mediaUrl,
                 'media_url' => (string) $mediaUrl,
+                'media_title' => (string) $mediaTitle,
                 'duration_seconds' => (string) $duration,
                 'proxy_url' => (string) ($device->proxy_url ?? ''),
                 'action' => 'play',

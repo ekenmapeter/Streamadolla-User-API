@@ -329,13 +329,15 @@ class AssignmentController extends Controller
                 ? max(0, now()->timestamp - $assignment->started_at->timestamp)
                 : 0;
 
-            // The JS countdown can fire a few milliseconds early. Tell it to
-            // retry instead of skipping the track.
-            if ($elapsed < $duration - 2) {
+            // The JS countdown fires at the displayed duration. Wait a small
+            // grace period before advancing so the vendor app can send its
+            // final verified checkpoint and close the paid session. The page
+            // retries automatically when it gets this 409.
+            if ($elapsed < $duration + 8) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Track is still playing.',
-                    'remaining' => max(0, $duration - $elapsed),
+                    'remaining' => max(0, $duration + 8 - $elapsed),
                 ], 409);
             }
         }

@@ -130,6 +130,11 @@ class VendorController extends Controller
             'streams_today' => (int) ($device->streams_today ?? 0),
             'total_streams' => (int) $device->total_streams,
             'total_earned' => Money::number($device->total_earned),
+            'playback_status' => $device->playback_status,
+            'account_hint' => $device->account_hint,
+            'now_playing_title' => $device->now_playing_title,
+            'now_playing_artist' => $device->now_playing_artist,
+            'playback_checked_at' => $device->playback_checked_at?->toIso8601String(),
             'currency' => Money::USD,
         ];
     }

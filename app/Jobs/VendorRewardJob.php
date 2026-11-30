@@ -43,6 +43,12 @@ class VendorRewardJob implements ShouldQueue
             return;
         }
 
+        // Final safety net: even if a legacy path marks a session rewarded,
+        // never pay for unverified or ad-interrupted playback.
+        if (! $session->hasVerifiedPlayback()) {
+            return;
+        }
+
         if (StreamPlay::where('device_session_id', $session->id)->exists()) {
             return;
         }

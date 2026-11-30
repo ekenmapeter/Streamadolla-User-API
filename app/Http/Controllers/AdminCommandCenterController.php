@@ -371,6 +371,8 @@ class AdminCommandCenterController extends Controller
                 ->where('status', WalletTransaction::STATUS_CREDITED)
                 ->sum('amount')),
             'fraud_sessions' => (int) $user->deviceSessions()->where('status', DeviceSession::STATUS_FRAUD)->count(),
+            'unverified_sessions' => (int) $user->deviceSessions()->where('status', DeviceSession::STATUS_UNVERIFIED)->count(),
+            'free_or_ads_sessions' => (int) $user->deviceSessions()->where('account_hint', DeviceSession::ACCOUNT_FREE_OR_ADS)->count(),
             'open_sessions' => (int) $user->deviceSessions()->where('status', DeviceSession::STATUS_OPEN)->count(),
             'balance' => Money::number(app(\App\Services\WalletService::class)->balance($user)),
         ];

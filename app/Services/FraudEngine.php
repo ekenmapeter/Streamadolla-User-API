@@ -81,6 +81,14 @@ class FraudEngine
             $flags[] = 'missing_checkpoints';
         }
 
+        if (! $session->hasVerifiedPlayback()) {
+            $flags[] = 'unverified_playback';
+        }
+
+        if ($session->account_hint === DeviceSession::ACCOUNT_FREE_OR_ADS) {
+            $flags[] = 'ads_or_free_account';
+        }
+
         return $flags;
     }
 }

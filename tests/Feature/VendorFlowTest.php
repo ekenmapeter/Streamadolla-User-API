@@ -158,10 +158,16 @@ class VendorFlowTest extends TestCase
 
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
             'elapsed_seconds' => 15,
+            'verified_seconds' => 15,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
         ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
 
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
             'elapsed_seconds' => $elapsed,
+            'verified_seconds' => $elapsed,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
         ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
 
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/complete", [], [
@@ -619,7 +625,7 @@ class VendorFlowTest extends TestCase
         $this->assertEqualsWithDelta(0.002, (new WalletService)->balance($vendor->fresh()), 0.0000001);
     }
 
-    public function test_track_advance_rewards_an_open_vendor_session_without_checkpoints(): void
+    public function test_track_advance_rejects_an_open_vendor_session_without_playback_proof(): void
     {
         $this->seedBase();
         $vendor = $this->registerVendor('fallback-vendor@example.com');
@@ -649,6 +655,7 @@ class VendorFlowTest extends TestCase
             'device_assignment_id' => $assignment->id,
             'min_duration_seconds' => 30,
             'elapsed_seconds' => 0,
+            'verified_seconds' => 0,
             'checkpoints' => [],
             'status' => DeviceSession::STATUS_OPEN,
             'started_at' => now()->subSeconds(60),
@@ -659,9 +666,9 @@ class VendorFlowTest extends TestCase
         $method->setAccessible(true);
         $method->invoke($command, $assignment, $device);
 
-        $this->assertSame('rewarded', $session->fresh()->status);
-        $this->assertDatabaseHas('stream_plays', ['device_session_id' => $session->id]);
-        $this->assertEqualsWithDelta(0.001, (new WalletService)->balance($vendor->fresh()), 0.0000001);
+        $this->assertSame(DeviceSession::STATUS_UNVERIFIED, $session->fresh()->status);
+        $this->assertDatabaseMissing('stream_plays', ['device_session_id' => $session->id]);
+        $this->assertSame(0, (new WalletService)->balance($vendor->fresh()));
     }
 
     public function test_low_checkpoints_and_too_fast_completion_flagged_fraud(): void
@@ -679,6 +686,9 @@ class VendorFlowTest extends TestCase
         // Only ONE checkpoint, elapsed >= min, but wall-clock still near-zero.
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
             'elapsed_seconds' => 30,
+            'verified_seconds' => 30,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
         ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
 
         $response = $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/complete", [], [
@@ -691,6 +701,40 @@ class VendorFlowTest extends TestCase
 
         $session = DeviceSession::where('device_assignment_id', $assignment->id)->firstOrFail();
         $this->assertSame('fraud', $session->status);
+        $this->assertDatabaseMissing('stream_plays', ['device_assignment_id' => $assignment->id]);
+        $this->assertSame(0, (new WalletService)->balance($vendor->fresh()));
+    }
+
+    public function test_free_or_ad_interrupted_playback_is_never_rewarded(): void
+    {
+        $this->seedBase();
+        $vendor = $this->registerVendor('free-account-vendor@example.com');
+        $this->vendorToken = $this->vendorToken($vendor);
+        $device = $this->registerVendorDevice($vendor, 'fp-free-account', 'fcm-free-account');
+        $assignment = $this->makeAssignment($device, $this->makeTrack());
+
+        $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/start", [], [
+            'Authorization' => 'Bearer '.$this->vendorToken,
+        ])->assertCreated();
+
+        DeviceSession::where('device_assignment_id', $assignment->id)->update([
+            'started_at' => now()->subSeconds(50),
+        ]);
+        $assignment->update(['started_at' => now()->subSeconds(60)]);
+
+        $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
+            'elapsed_seconds' => 45,
+            'verified_seconds' => 30,
+            'playback_status' => 'ads',
+            'account_hint' => 'free_or_ads',
+        ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
+
+        $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/complete", [], [
+            'Authorization' => 'Bearer '.$this->vendorToken,
+        ])->assertStatus(422);
+
+        $session = DeviceSession::where('device_assignment_id', $assignment->id)->firstOrFail();
+        $this->assertSame(DeviceSession::STATUS_UNVERIFIED, $session->status);
         $this->assertDatabaseMissing('stream_plays', ['device_assignment_id' => $assignment->id]);
         $this->assertSame(0, (new WalletService)->balance($vendor->fresh()));
     }
@@ -720,9 +764,15 @@ class VendorFlowTest extends TestCase
 
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
             'elapsed_seconds' => 15,
+            'verified_seconds' => 15,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
         ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/checkpoint", [
             'elapsed_seconds' => 45,
+            'verified_seconds' => 45,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
         ], ['Authorization' => 'Bearer '.$this->vendorToken])->assertOk();
 
         $this->postJson("/api/v1/vendor/sessions/{$assignment->id}/complete", [], [
@@ -834,6 +884,9 @@ class VendorFlowTest extends TestCase
             'device_assignment_id' => $assignment->id,
             'min_duration_seconds' => 30,
             'elapsed_seconds' => 45,
+            'verified_seconds' => 45,
+            'playback_status' => 'verified',
+            'account_hint' => 'premium',
             'checkpoints' => [],
             'status' => DeviceSession::STATUS_OPEN,
             'started_at' => now()->subSeconds(50),

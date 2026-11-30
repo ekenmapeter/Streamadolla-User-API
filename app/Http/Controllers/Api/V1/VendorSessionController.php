@@ -50,6 +50,7 @@ class VendorSessionController extends Controller
                 return response()->json([
                     'success' => true,
                     'session' => $this->sessionPayload($existing),
+                    'expected_track' => $this->expectedTrack($assignment),
                 ]);
             }
 
@@ -71,6 +72,9 @@ class VendorSessionController extends Controller
             'device_assignment_id' => $assignment->id,
             'min_duration_seconds' => $minSeconds,
             'elapsed_seconds' => 0,
+            'verified_seconds' => 0,
+            'playback_status' => DeviceSession::PLAYBACK_UNKNOWN,
+            'account_hint' => DeviceSession::ACCOUNT_UNKNOWN,
             'checkpoints' => [],
             'status' => DeviceSession::STATUS_OPEN,
             'started_at' => now(),
@@ -87,6 +91,7 @@ class VendorSessionController extends Controller
         return response()->json([
             'success' => true,
             'session' => $this->sessionPayload($session),
+            'expected_track' => $this->expectedTrack($assignment),
         ], 201);
     }
 
@@ -102,21 +107,74 @@ class VendorSessionController extends Controller
         $validator = Validator::make($request->all(), [
             'elapsed_seconds' => 'required|integer|min:1|max:86400',
             'foreground' => 'sometimes|boolean',
+            'verified_seconds' => 'sometimes|integer|min:0|max:86400',
+            'playback_status' => 'sometimes|nullable|in:verified,mismatch,not_playing,ads,unknown,idle',
+            'account_hint' => 'sometimes|nullable|in:premium,free_or_ads,unknown',
+            'now_playing' => 'sometimes|nullable|array',
+            'now_playing.title' => 'nullable|string|max:255',
+            'now_playing.artist' => 'nullable|string|max:255',
+            'now_playing.album' => 'nullable|string|max:255',
+            'now_playing.media_id' => 'nullable|string|max:255',
+            'now_playing.media_uri' => 'nullable|string|max:500',
+            'now_playing.package' => 'nullable|string|max:120',
+            'now_playing.state' => 'nullable|string|max:30',
+            'now_playing.position' => 'nullable|integer',
+            'now_playing.duration' => 'nullable|integer',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
 
-        $elapsed = (int) $request->input('elapsed_seconds', 0);
+        $elapsed = max(
+            (int) $session->elapsed_seconds,
+            (int) $request->input('elapsed_seconds', 0)
+        );
+
+        // Never trust the client to report more verified time than elapsed
+        // time. The counter itself is still bounded by the session clock.
+        $verified = max(
+            (int) $session->verified_seconds,
+            (int) $request->input('verified_seconds', 0)
+        );
+        $verified = min($elapsed, max(0, $verified));
+
+        $playbackStatus = $request->input(
+            'playback_status',
+            $session->playback_status ?: DeviceSession::PLAYBACK_UNKNOWN
+        );
+
+        // Ads/wrong playback stick to a session: a later "premium" report
+        // must not erase evidence that the stream was not the assigned track.
+        $previousHint = $session->account_hint;
+        $incomingHint = $request->input('account_hint');
+        $accountHint = $session->account_hint ?: DeviceSession::ACCOUNT_UNKNOWN;
+
+        if ($previousHint === DeviceSession::ACCOUNT_FREE_OR_ADS
+            || $incomingHint === DeviceSession::ACCOUNT_FREE_OR_ADS) {
+            $accountHint = DeviceSession::ACCOUNT_FREE_OR_ADS;
+        } elseif ($incomingHint === DeviceSession::ACCOUNT_PREMIUM) {
+            $accountHint = DeviceSession::ACCOUNT_PREMIUM;
+        }
+
+        $nowPlaying = $this->cleanNowPlaying($request->input('now_playing'));
+
         $checkpoints = $session->checkpoints ?? [];
         $checkpoints[] = [
             'at' => now()->toIso8601String(),
             'elapsed' => $elapsed,
+            'verified_seconds' => $verified,
+            'playback_status' => $playbackStatus,
+            'account_hint' => $accountHint,
+            'now_playing' => $nowPlaying,
         ];
 
         $session->update([
             'elapsed_seconds' => $elapsed,
+            'verified_seconds' => $verified,
+            'playback_status' => $playbackStatus,
+            'account_hint' => $accountHint,
+            'last_now_playing' => $nowPlaying,
             'checkpoints' => $checkpoints,
         ]);
 
@@ -124,7 +182,7 @@ class VendorSessionController extends Controller
 
         return response()->json([
             'success' => true,
-            'can_complete' => $session->hasMetDuration(),
+            'can_complete' => $session->hasMetDuration() && $session->hasVerifiedPlayback(),
             'requires_checkpoint' => $elapsed >= 30 && count($checkpoints) < 2,
             'session' => $this->sessionPayload($session),
         ]);
@@ -146,6 +204,29 @@ class VendorSessionController extends Controller
                 'message' => 'Please finish streaming before submitting your completion.',
                 'elapsed_seconds' => $session->elapsed_seconds,
                 'min_duration_seconds' => $session->min_duration_seconds,
+            ], 422);
+        }
+
+        // No proof that the assigned track was playing means no reward. This
+        // is what stops Spotify/YouTube autoplay from earning when the next
+        // campaign command was late or missing.
+        if (! $session->hasVerifiedPlayback()) {
+            $session->update([
+                'status' => DeviceSession::STATUS_UNVERIFIED,
+                'completed_at' => now(),
+            ]);
+
+            $message = $session->account_hint === DeviceSession::ACCOUNT_FREE_OR_ADS
+                ? 'Ads or a different track interrupted this stream, so it was not paid.'
+                : 'Playback could not be verified as the assigned track, so this stream was not paid.';
+
+            return response()->json([
+                'success' => false,
+                'message' => $message,
+                'verified_seconds' => $session->verified_seconds,
+                'min_duration_seconds' => $session->min_duration_seconds,
+                'playback_status' => $session->playback_status,
+                'account_hint' => $session->account_hint,
             ], 422);
         }
 
@@ -314,8 +395,51 @@ class VendorSessionController extends Controller
             'status' => $session->status,
             'min_duration_seconds' => $session->min_duration_seconds,
             'elapsed_seconds' => $session->elapsed_seconds,
-            'can_complete' => $session->hasMetDuration(),
+            'verified_seconds' => (int) $session->verified_seconds,
+            'playback_status' => $session->playback_status,
+            'account_hint' => $session->account_hint,
+            'can_complete' => $session->hasMetDuration() && $session->hasVerifiedPlayback(),
             'started_at' => $session->started_at?->toIso8601String(),
         ];
+    }
+
+    private function expectedTrack(DeviceAssignment $assignment): array
+    {
+        $assignment->loadMissing('campaignTrack');
+
+        return [
+            'assignment_id' => $assignment->id,
+            'media_url' => $assignment->media_url,
+            'media_title' => $assignment->media_title,
+            'platform' => $assignment->platform,
+            'duration_seconds' => (int) ($assignment->campaignTrack?->duration_seconds ?? 180),
+        ];
+    }
+
+    private function cleanNowPlaying(mixed $nowPlaying): ?array
+    {
+        if (! is_array($nowPlaying)) {
+            return null;
+        }
+
+        $clean = [];
+
+        foreach (['title', 'artist', 'album', 'media_id', 'media_uri', 'package', 'state'] as $key) {
+            $value = $nowPlaying[$key] ?? null;
+
+            if (is_string($value) && trim($value) !== '') {
+                $clean[$key] = mb_substr(trim($value), 0, 500);
+            }
+        }
+
+        foreach (['position', 'duration'] as $key) {
+            $value = $nowPlaying[$key] ?? null;
+
+            if (is_numeric($value)) {
+                $clean[$key] = max(0, (int) $value);
+            }
+        }
+
+        return $clean === [] ? null : $clean;
     }
 }

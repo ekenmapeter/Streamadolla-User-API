@@ -6,12 +6,10 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use App\Models\AppSetting;
 use App\Models\DeviceAssignment;
 use App\Models\DeviceSession;
 use App\Models\CampaignTrack;
 use App\Models\DeviceLog;
-use App\Services\FraudEngine;
 use Illuminate\Support\Str;
 use Kreait\Firebase\Messaging\CloudMessage;
 use Kreait\Firebase\Factory;
@@ -166,7 +164,9 @@ class ExecuteCampaigns extends Command
                 $track     = $shuffledTracks->get($currentIndex);
                 $duration  = $track ? (int)($track->duration_seconds ?? 180) : 180;
             }
-            $threshold = $duration + 2;
+            // Give the vendor app time to send its final verified checkpoint
+            // (and pause the media) before the worker closes the session.
+            $threshold = $duration + 5;
             $remaining = max(0, $threshold - $playedSeconds);
             $startedAtStr = date('Y-m-d H:i:s', $startedAtTs);
 
@@ -213,6 +213,7 @@ class ExecuteCampaigns extends Command
                         'youtube_url'      => (string)$nextTrack->media_url,
                         'apple_music_url'  => (string)$nextTrack->media_url,
                         'media_url'        => (string)$nextTrack->media_url,
+                        'media_title'      => (string)($nextTrack->media_title ?? ''),
                         'duration_seconds' => (string)($nextTrack->duration_seconds ?? 180),
                         'action'           => 'play',
                         'platform'         => (string)$campaign->platform,
@@ -270,6 +271,7 @@ class ExecuteCampaigns extends Command
                         'youtube_url'      => (string)$campaignMediaUrl,
                         'apple_music_url'  => (string)$campaignMediaUrl,
                         'media_url'        => (string)$campaignMediaUrl,
+                        'media_title'      => 'Interstitial',
                         'duration_seconds' => (string)$interstitialDuration,
                         'action'           => 'play',
                         'platform'         => (string)$campaign->platform,
@@ -325,6 +327,7 @@ class ExecuteCampaigns extends Command
                         'youtube_url'      => (string)$nextTrack->media_url,
                         'apple_music_url'  => (string)$nextTrack->media_url,
                         'media_url'        => (string)$nextTrack->media_url,
+                        'media_title'      => (string)($nextTrack->media_title ?? ''),
                         'duration_seconds' => (string)($nextTrack->duration_seconds ?? 180),
                         'action'           => 'play',
                         'platform'         => (string)$campaign->platform,
@@ -392,44 +395,13 @@ class ExecuteCampaigns extends Command
             ->where('started_at', '>=', $trackStartedAt)
             ->get();
 
-        $fraud = app(FraudEngine::class);
-        $maxPerDay = (int) (AppSetting::get('vendor_max_streams_per_device_per_day', 50) ?? 50);
+        $sessionsService = app(\App\Services\VendorSessionService::class);
 
         foreach ($sessions as $session) {
-            $elapsed = max(0, now()->timestamp - $session->started_at->timestamp);
-
-            if ($elapsed < $session->min_duration_seconds) {
-                continue;
-            }
-
-            if ($fraud->hitDeviceDailyLimit($device->id, $maxPerDay)) {
-                $session->update([
-                    'elapsed_seconds' => $elapsed,
-                    'status' => DeviceSession::STATUS_FRAUD,
-                    'completed_at' => now(),
-                ]);
-                continue;
-            }
-
-            $checkpoints = $session->checkpoints ?? [];
-            $checkpoints[] = [
-                'at' => now()->toIso8601String(),
-                'elapsed' => $elapsed,
-                'source' => 'server_fallback',
-            ];
-
-            $session->update([
-                'elapsed_seconds' => $elapsed,
-                'checkpoints' => $checkpoints,
-                'status' => DeviceSession::STATUS_REWARDED,
-                'completed_at' => now(),
-            ]);
-
-            $fraud->incrementDeviceDailyCount($device->id);
-
-            \App\Jobs\VendorRewardJob::dispatchSync($session->id);
-
-            Log::info("Asgn #{$assignment->id}: completed open vendor session #{$session->id} at {$elapsed}s.");
+            // The service refuses to pay unless the vendor app reported
+            // enough verified playback of the assigned track. This closes
+            // the old fallback that paid for autoplay/random songs.
+            $sessionsService->completeSession($session, $device);
         }
     }
 

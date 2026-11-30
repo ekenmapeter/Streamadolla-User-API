@@ -44,6 +44,29 @@ class VendorSessionService
             return false;
         }
 
+        // The app must have proven the assigned track was playing for the
+        // minimum duration. A late/missing campaign command leaves the phone
+        // on autoplay, and that must never be rewarded.
+        if (! $session->hasVerifiedPlayback()) {
+            $session->update([
+                'elapsed_seconds' => $elapsed,
+                'status' => DeviceSession::STATUS_UNVERIFIED,
+                'completed_at' => now(),
+            ]);
+
+            Log::info('Vendor session rejected: playback not verified', [
+                'device_session_id' => $session->id,
+                'assignment_id' => $session->device_assignment_id,
+                'device_id' => $device->id,
+                'verified_seconds' => $session->verified_seconds,
+                'min_duration_seconds' => $session->min_duration_seconds,
+                'playback_status' => $session->playback_status,
+                'account_hint' => $session->account_hint,
+            ]);
+
+            return false;
+        }
+
         $fraud = app(FraudEngine::class);
         $maxPerDay = (int) (AppSetting::get('vendor_max_streams_per_device_per_day', 50) ?? 50);
 

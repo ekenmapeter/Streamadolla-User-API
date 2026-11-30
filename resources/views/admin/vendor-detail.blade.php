@@ -41,6 +41,8 @@
             ['Fleet Devices', $devices->count(), 'fa-mobile-screen-button', 'text-purple-400'],
             ['Rewarded Streams', $stats['total_streams'], 'fa-circle-play', 'text-emerald-400'],
             ['Fraud Sessions', $stats['fraud_sessions'], 'fa-flag', 'text-red-400'],
+            ['Unverified Plays', $stats['unverified_sessions'], 'fa-shield-halved', 'text-orange-400'],
+            ['Free / Ads Flagged', $stats['free_or_ads_sessions'], 'fa-triangle-exclamation', 'text-red-400'],
             ['Open Sessions', $stats['open_sessions'], 'fa-hourglass-half', 'text-amber-400'],
             ['Total Earned', \App\Support\Money::format($stats['total_earned'], \App\Support\Money::USD), 'fa-dollar-sign', 'text-emerald-400'],
             ['Paid Out', \App\Support\Money::format($stats['total_paid_out'], \App\Support\Money::USD), 'fa-money-bill-transfer', 'text-blue-400'],
@@ -69,6 +71,7 @@
                         <tr>
                             <th class="px-5 py-3 font-medium">Device</th>
                             <th class="px-4 py-3 font-medium">Status</th>
+                            <th class="px-4 py-3 font-medium">Playback</th>
                             <th class="px-4 py-3 font-medium text-center">Streams</th>
                             <th class="px-4 py-3 font-medium text-right">Earned</th>
                             <th class="px-4 py-3 font-medium">Last Seen</th>
@@ -96,6 +99,38 @@
                                 <td class="px-4 py-3.5">
                                     <span class="text-xs px-2.5 py-1 rounded-full font-medium {{ $statusBadge }}">{{ $device->status }}</span>
                                 </td>
+                                <td class="px-4 py-3.5">
+                                    @php
+                                        $playbackColor = match ($device->playback_status) {
+                                            'verified' => 'bg-green-500/10 text-green-400',
+                                            'ads' => 'bg-red-500/10 text-red-400',
+                                            'mismatch' => 'bg-amber-500/10 text-amber-400',
+                                            'not_playing' => 'bg-white/5 text-gray-400',
+                                            default => 'bg-white/5 text-gray-500',
+                                        };
+                                        $accountColor = match ($device->account_hint) {
+                                            'premium' => 'text-green-400',
+                                            'free_or_ads' => 'text-red-400',
+                                            default => 'text-gray-500',
+                                        };
+                                    @endphp
+                                    <div class="max-w-[220px]">
+                                        <p class="text-xs font-semibold truncate">
+                                            {{ $device->now_playing_title ?: 'Nothing reported' }}
+                                        </p>
+                                        @if ($device->now_playing_artist)
+                                            <p class="text-[10px] text-gray-500 truncate">{{ $device->now_playing_artist }}</p>
+                                        @endif
+                                        <div class="flex items-center gap-1.5 mt-1 flex-wrap">
+                                            <span class="text-[10px] px-2 py-0.5 rounded-full font-medium {{ $playbackColor }}">
+                                                {{ $device->playback_status ?: 'unknown' }}
+                                            </span>
+                                            <span class="text-[10px] font-medium {{ $accountColor }}">
+                                                {{ $device->account_hint === 'free_or_ads' ? 'Free/ads' : ($device->account_hint === 'premium' ? 'Premium/clean' : 'Account ?') }}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </td>
                                 <td class="px-4 py-3.5 text-center font-semibold text-emerald-400">
                                     {{ (int) ($deviceTotals[$device->id] ?? 0) }}
                                     <p class="text-[10px] text-amber-400 font-medium">{{ (int) $device->total_streams }} all-time</p>
@@ -105,7 +140,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="5" class="px-6 py-10 text-center text-gray-500">No devices registered yet.</td>
+                                <td colspan="6" class="px-6 py-10 text-center text-gray-500">No devices registered yet.</td>
                             </tr>
                         @endforelse
                     </tbody>
@@ -203,7 +238,8 @@
                         <tr>
                             <th class="px-5 py-3 font-medium">Device</th>
                             <th class="px-4 py-3 font-medium">Elapsed</th>
-                            <th class="px-4 py-3 font-medium">Checkpoints</th>
+                            <th class="px-4 py-3 font-medium">Verified</th>
+                            <th class="px-4 py-3 font-medium">Playback</th>
                             <th class="px-4 py-3 font-medium">Status</th>
                             <th class="px-4 py-3 font-medium">Completed</th>
                         </tr>
@@ -216,12 +252,32 @@
                                     'open' => 'bg-amber-500/10 text-amber-400',
                                     'abandoned' => 'bg-white/5 text-gray-400',
                                     'fraud' => 'bg-red-500/10 text-red-400',
+                                    'unverified' => 'bg-orange-500/10 text-orange-400',
                                 ];
                             @endphp
                             <tr class="hover:bg-white/5 transition">
                                 <td class="px-5 py-3.5 text-xs text-gray-300 truncate max-w-[150px]">{{ $session->device?->name ?? '—' }}</td>
                                 <td class="px-4 py-3.5 text-xs text-gray-400">{{ $session->elapsed_seconds }}s / {{ $session->min_duration_seconds }}s</td>
-                                <td class="px-4 py-3.5 text-xs text-gray-400">{{ count($session->checkpoints ?? []) }}</td>
+                                <td class="px-4 py-3.5 text-xs {{ (int) $session->verified_seconds >= (int) $session->min_duration_seconds ? 'text-green-400 font-semibold' : 'text-amber-400' }}">
+                                    {{ (int) $session->verified_seconds }}s
+                                </td>
+                                <td class="px-4 py-3.5">
+                                    @php
+                                        $playbackColor = match ($session->playback_status) {
+                                            'verified' => 'text-green-400',
+                                            'ads' => 'text-red-400',
+                                            'mismatch' => 'text-amber-400',
+                                            default => 'text-gray-500',
+                                        };
+                                    @endphp
+                                    <p class="text-[11px] font-medium {{ $playbackColor }}">{{ $session->playback_status ?: 'unknown' }}</p>
+                                    <p class="text-[10px] {{ $session->account_hint === 'free_or_ads' ? 'text-red-400' : 'text-gray-500' }}">
+                                        {{ $session->account_hint === 'free_or_ads' ? 'Free/ads detected' : ($session->account_hint === 'premium' ? 'Premium/clean' : 'Account unknown') }}
+                                    </p>
+                                    @if (!empty($session->last_now_playing['title']))
+                                        <p class="text-[10px] text-gray-600 truncate max-w-[160px]">{{ $session->last_now_playing['title'] }}</p>
+                                    @endif
+                                </td>
                                 <td class="px-4 py-3.5">
                                     <span class="text-xs px-2.5 py-1 rounded-full font-medium {{ $scolors[$session->status] ?? 'bg-white/5 text-gray-400' }}">{{ $session->status }}</span>
                                 </td>
@@ -229,7 +285,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="5" class="px-6 py-10 text-center text-gray-500">No device sessions yet.</td>
+                                <td colspan="6" class="px-6 py-10 text-center text-gray-500">No device sessions yet.</td>
                             </tr>
                         @endforelse
                     </tbody>
