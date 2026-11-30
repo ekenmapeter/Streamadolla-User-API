@@ -13,9 +13,14 @@ use App\Http\Controllers\AdminUserController;
 use App\Http\Controllers\Api\AssignmentController as FleetAssignmentController;
 use App\Http\Controllers\Api\DeviceController as FleetDeviceController;
 use App\Http\Controllers\CampaignController;
+use App\Http\Controllers\CronController;
 
 // Public landing page for Streamadollar
 Route::get('/', [LandingController::class, 'index'])->name('landing');
+
+// Web-cron fallback for shared hosting: hit this every minute with the
+// X-API-Key header when `php artisan schedule:run` cannot be used.
+Route::get('/cron/run', [CronController::class, 'run'])->name('cron.run');
 
 // Artist signup / verify
 Route::get('/artists/signup', [ArtistAuthController::class, 'showSignup'])->name('artist.signup');
